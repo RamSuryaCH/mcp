@@ -670,3 +670,40 @@ async def test_get_security_findings_updates_context_when_service_disabled(
                 ]
                 is False
             )
+
+
+@pytest.mark.asyncio
+async def test_get_security_findings_guardduty_critical_severity_filter(
+    mock_ctx, mock_boto3_session
+):
+    """CRITICAL maps to GuardDuty severity 9-10 (7-8 is HIGH)."""
+    context_storage["security_services_us-east-1"] = {
+        "service_statuses": {
+            "guardduty": {"enabled": True},
+        }
+    }
+
+    with mock.patch(
+        "awslabs.well_architected_security_mcp_server.server.get_guardduty_findings"
+    ) as mock_get_findings:
+        mock_get_findings.return_value = {
+            "service": "guardduty",
+            "enabled": True,
+            "findings": [{"Id": "finding1", "Severity": 9.0}],
+            "summary": {"total_count": 1},
+            "message": "Retrieved 1 GuardDuty findings",
+        }
+
+        result = await get_security_findings(
+            mock_ctx,
+            region="us-east-1",
+            service="guardduty",
+            max_findings=100,
+            check_enabled=True,
+            severity_filter="CRITICAL",
+        )
+
+        assert result["service"] == "guardduty"
+        mock_get_findings.assert_called_once()
+        filter_criteria = mock_get_findings.call_args[0][4]
+        assert filter_criteria == {"Criterion": {"severity": {"Eq": ["9", "10"]}}}
