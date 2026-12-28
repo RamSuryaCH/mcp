@@ -33,12 +33,42 @@ from collections import deque
 from dataclasses import dataclass
 from importlib.metadata import version
 from loguru import logger
-from mcp.server.mcpserver import Context
+from mcp.server.mcpserver import Context, MCPServer
 from typing import Optional, Sequence
 from urllib.parse import quote
 
 
 # Commercial partition domain allowlist
+class StrictMCPServer(MCPServer):
+    """MCPServer that rejects tool arguments the tool does not declare.
+
+    The MCP Python SDK builds each tool's argument model with Pydantic's
+    default ``extra='ignore'``, so a misspelled argument name (``maxLength``
+    for ``max_length``) is silently dropped and the tool answers as if it
+    had not been sent. Checking the raw argument keys against the tool's
+    published input schema before dispatch turns that silent wrong answer
+    into an error the caller can correct (see awslabs/mcp#5364).
+    """
+
+    async def call_tool(self, name, arguments, context=None, *args, **kwargs):
+        """Reject unrecognized argument names, then dispatch as usual."""
+        tool = next((t for t in await self.list_tools() if t.name == name), None)
+        if tool is not None and arguments:
+            schema = (
+                getattr(tool, 'input_schema', None) or getattr(tool, 'inputSchema', None) or {}
+            )
+            valid = list((schema.get('properties') or {}).keys())
+            unknown = sorted(set(arguments) - set(valid))
+            if unknown:
+                unknown_list = ', '.join(f'"{arg}"' for arg in unknown)
+                valid_list = ', '.join(valid) if valid else 'none'
+                raise DocumentationToolError(
+                    f'Unknown argument {unknown_list} for tool "{name}". '
+                    f'Valid arguments: {valid_list}'
+                )
+        return await super().call_tool(name, arguments, context, *args, **kwargs)
+
+
 COMMERCIAL_ALLOWED_DOMAIN_REGEXES = (
     r'^https?://docs\.aws\.amazon\.com/',
     r'^https?://awsdocs-neuron\.readthedocs-hosted\.com/',
